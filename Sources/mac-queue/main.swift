@@ -119,7 +119,7 @@ func restoreClipboard(_ clipboard: Clipboard) {
 let symbols: [Mode: String] = [.auto: "a.circle", .agents: "sparkle", .me: "person"]
 let names: [Mode: String] = [.auto: "Auto", .agents: "Agents", .me: "Me"]
 let tips: [String: String] = [
-    "modes": "At the Mac: screen, clipboard yours. Away: all to agents",
+    "modes": "At the Mac: screen, clipboard yours; sound, mic auto\nAway: all four agents'",
     "screen": "Auto: agents' after 30 min idle",
     "clipboard": "Auto: agents' after 30 min idle, your clipboard restored",
     "sound": "Auto: agents' except during calls",
@@ -139,6 +139,7 @@ final class Daemon: NSObject, NSMenuDelegate {
     var clipboards: [Int: Clipboard] = [:]
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     var shown = ""  // the open menu's state, rebuilt once it moves
+    let popover = NSPopover()  // an ⓘ's tip, open beside the menu
 
     override init() {
         super.init()
@@ -232,10 +233,14 @@ final class Daemon: NSObject, NSMenuDelegate {
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) { build(menu) }
-    func menuDidClose(_ menu: NSMenu) { shown = "" }
+    func menuDidClose(_ menu: NSMenu) {
+        shown = ""
+        popover.close()
+    }
 
     func build(_ menu: NSMenu) {
         shown = state()
+        popover.close()  // its ⓘ gone with the rows
         menu.removeAllItems()
 
         // - The presets
@@ -289,10 +294,10 @@ final class Daemon: NSObject, NSMenuDelegate {
             view.frame = NSRect(x: x, y: (height - size.height) / 2, width: width, height: size.height)
             row.addSubview(view)
         }
-        let button = info.flatMap { tips[$0] }.map { tip in
-            let button = NSButton(image: symbol("info.circle", "About"), target: nil, action: nil)
+        let button = info.map { info in
+            let button = NSButton(image: symbol("info.circle", "About"), target: self, action: #selector(toggleTip))
+            button.identifier = NSUserInterfaceItemIdentifier(info)
             button.isBordered = false
-            button.toolTip = tip
             button.contentTintColor = .secondaryLabelColor
             return button
         }
@@ -306,6 +311,24 @@ final class Daemon: NSObject, NSMenuDelegate {
             if let button { place(button, width - margin - 16, 16) }
         }
         return row
+    }
+
+    // - An ⓘ clicked: its tip in the popover beside its row; clicked again, closed
+
+    @objc func toggleTip(_ button: NSButton) {
+        let again = popover.isShown && popover.contentViewController?.representedObject as? NSButton === button
+        popover.close()
+        guard !again else { return }
+        let label = NSTextField(wrappingLabelWithString: tips[button.identifier!.rawValue]!)
+        label.preferredMaxLayoutWidth = 240
+        let size = label.fittingSize
+        label.frame = NSRect(x: 12, y: 10, width: size.width, height: size.height)
+        let content = NSViewController()
+        content.view = NSView(frame: NSRect(x: 0, y: 0, width: size.width + 24, height: size.height + 20))
+        content.view.addSubview(label)
+        content.representedObject = button
+        popover.contentViewController = content
+        popover.show(relativeTo: button.superview!.bounds, of: button.superview!, preferredEdge: .maxX)  // beside the menu, at its row, as a submenu
     }
 
     @objc func choosePreset(_ control: NSSegmentedControl) {
