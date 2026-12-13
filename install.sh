@@ -8,6 +8,7 @@ cd "${0:A:h}"
 
 swift build -c release
 mkdir -p ~/.local/bin
+rm -f ~/.local/bin/mac-queue  # a new file: one copied over in place is killed by its stale code signature
 cp .build/release/mac-queue ~/.local/bin/mac-queue
 
 # - The LaunchAgent, (re)started

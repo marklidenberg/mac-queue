@@ -1,9 +1,9 @@
 // - The locks and their queue: who holds, who waits, whose each lock is
 
 public enum Mode: String, CaseIterable, Sendable {
-    case auto  // screen, clipboard: the agents' after `away` idle; sound, mic: the agents' but during a call
+    case auto  // screen, clipboard, network-heavy: the agents' after `away` idle; sound, mic: the agents' but during a call
     case agents
-    case me  // the user's: agents wait
+    case me  // the user's: agents wait, its holders revoked
 }
 
 public enum Preset: String, CaseIterable, Sendable {
@@ -12,8 +12,8 @@ public enum Preset: String, CaseIterable, Sendable {
 
     public var modes: [String: Mode] {
         switch self {
-        case .atTheMac: return ["screen": .me, "clipboard": .me, "sound": .auto, "mic": .auto]
-        case .away: return ["screen": .agents, "clipboard": .agents, "sound": .agents, "mic": .agents]
+        case .atTheMac: return ["screen": .me, "clipboard": .me, "sound": .auto, "mic": .auto, "network-heavy": .me]
+        case .away: return ["screen": .agents, "clipboard": .agents, "sound": .agents, "mic": .agents, "network-heavy": .agents]
         }
     }
 }
@@ -30,30 +30,71 @@ public struct Conditions: Sendable {
     }
 }
 
+// - A request: its locks, the amount it takes of each — 1 unless said
+
 public struct Request: Equatable, Sendable {
     public let id: Int
     public let locks: [String]
     public let who: String
+    public let amounts: [String: Double]
 
-    public init(id: Int, locks: [String], who: String) {
+    public init(id: Int, locks: [String], who: String, amounts: [String: Double] = [:]) {
         self.id = id
         self.locks = locks
         self.who = who
+        self.amounts = amounts
+    }
+
+    public func amount(of lock: String) -> Double {
+        amounts[lock] ?? 1
+    }
+
+    // - `<lock>[=<amount>],…`: the locks, the amount of each
+
+    public static func parse(_ text: String) -> (locks: [String], amounts: [String: Double])? {
+        var amounts: [String: Double] = [:]
+        for part in text.split(separator: ",") {
+            let pair = part.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            guard !pair[0].isEmpty else { return nil }
+            if pair.count == 2 {
+                guard let n = Double(pair[1]), n > 0, n.isFinite else { return nil }
+                amounts[pair[0]] = max(amounts[pair[0]] ?? 0, n)
+            } else {
+                amounts[pair[0]] = max(amounts[pair[0]] ?? 0, 1)
+            }
+        }
+        return amounts.isEmpty ? nil : (amounts.keys.sorted(), amounts)
     }
 }
 
 public struct Locks: Sendable {
     public static let away: Double = 30 * 60
-    public static let builtin = ["screen", "clipboard", "sound", "mic", "user", "phone", "watch", "system", "heavy"]
-    public static let automatic: Set<String> = ["screen", "clipboard", "sound", "mic"]
+    public static let builtin = ["screen", "clipboard", "sound", "mic", "network-heavy", "user-contact", "phone", "watch", "system-settings", "compute-heavy"]
+    static let epsilon = 1e-9
+    public static let automatic: Set<String> = ["screen", "clipboard", "sound", "mic", "network-heavy"]
 
-    public var slots: [String: Int]  // a lock's holders at once, 1 unless set
+    public var capacity: [String: Double]  // a lock's amount, continuous: 1 unless set
     public var modes: [String: Mode] = [:]
     public private(set) var holders: [String: [Request]] = [:]
     public private(set) var waiting: [Request] = []
+    public private(set) var revoked: Set<Int> = []
 
-    public init(heavy: Int = 1) {
-        slots = ["heavy": max(heavy, 1)]
+    public init(cores: Int = 1) {
+        capacity = ["network-heavy": 60, "compute-heavy": Double(max(cores, 1))]
+    }
+
+    public func capacity(of lock: String) -> Double {
+        capacity[lock] ?? 1
+    }
+
+    public func used(_ lock: String) -> Double {
+        holders[lock, default: []].reduce(0) { $0 + $1.amount(of: lock) }
+    }
+
+    // - Shared by amount: a lock with its capacity set
+
+    public func shared(_ lock: String) -> Bool {
+        capacity[lock] != nil
     }
 
     public func mode(_ lock: String) -> Mode {
@@ -93,6 +134,12 @@ public struct Locks: Sendable {
         waiting.filter { $0.locks.contains(lock) }
     }
 
+    // - Never to be granted: more than the lock has
+
+    public func fits(_ request: Request) -> Bool {
+        request.locks.allSatisfy { request.amount(of: $0) <= capacity(of: $0) + Locks.epsilon }
+    }
+
     public mutating func enqueue(_ request: Request) {
         waiting.append(request)
     }
@@ -107,17 +154,18 @@ public struct Locks: Sendable {
             released.append(lock)
         }
         waiting.removeAll { $0.id == id }
+        revoked.remove(id)
         return released
     }
 
-    // - Each request granted in its turn: all its locks at once, open and free; one ahead still waiting on a lock blocks it
+    // - Each request granted in its turn: all its locks at once, open and with its amount free; one ahead still waiting on a lock blocks it
 
     public mutating func grant(_ conditions: Conditions) -> [Request] {
         var granted: [Request] = []
         var blocked = Set<String>()
         for request in waiting {
             let free = request.locks.allSatisfy { lock in
-                !blocked.contains(lock) && open(lock, conditions) && holders[lock, default: []].count < slots[lock, default: 1]
+                !blocked.contains(lock) && open(lock, conditions) && used(lock) + request.amount(of: lock) <= capacity(of: lock) + Locks.epsilon
             }
             if free {
                 for lock in request.locks { holders[lock, default: []].append(request) }
@@ -128,5 +176,24 @@ public struct Locks: Sendable {
         }
         waiting.removeAll { request in granted.contains { $0.id == request.id } }
         return granted
+    }
+
+    // - The holders of a lock closed, each told once: they stop and ask again
+
+    public mutating func revoke(_ conditions: Conditions) -> [Request] {
+        var told: [Request] = []
+        for (lock, held) in holders where !open(lock, conditions) {
+            for request in held where !revoked.contains(request.id) {
+                revoked.insert(request.id)
+                told.append(request)
+            }
+        }
+        return told.sorted { $0.id < $1.id }
+    }
+
+    // - Waiting for more than a lock has: its capacity lowered under them
+
+    public func oversized() -> [Request] {
+        waiting.filter { !fits($0) }
     }
 }

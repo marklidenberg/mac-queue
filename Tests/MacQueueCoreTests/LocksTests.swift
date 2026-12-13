@@ -26,9 +26,9 @@ func request(_ id: Int, _ locks: String...) -> Request {
 
 @Test func agentsLocksOpenByDefault() {
     var locks = Locks()
-    locks.enqueue(request(1, "user"))
+    locks.enqueue(request(1, "user-contact"))
     locks.enqueue(request(2, "port:3000"))
-    #expect(locks.grant(here) == [request(1, "user"), request(2, "port:3000")])
+    #expect(locks.grant(here) == [request(1, "user-contact"), request(2, "port:3000")])
 }
 
 @Test func theUsersLockClosed() {
@@ -42,56 +42,105 @@ func request(_ id: Int, _ locks: String...) -> Request {
 
 @Test func fifoAndRelease() {
     var locks = Locks()
-    locks.enqueue(request(1, "user"))
-    locks.enqueue(request(2, "user"))
-    #expect(locks.grant(here) == [request(1, "user")])
+    locks.enqueue(request(1, "user-contact"))
+    locks.enqueue(request(2, "user-contact"))
+    #expect(locks.grant(here) == [request(1, "user-contact")])
     #expect(locks.grant(here) == [])
-    #expect(locks.drop(id: 1) == ["user"])
-    #expect(locks.grant(here) == [request(2, "user")])
+    #expect(locks.drop(id: 1) == ["user-contact"])
+    #expect(locks.grant(here) == [request(2, "user-contact")])
 }
 
 @Test func goneBeforeItsTurn() {
     var locks = Locks()
-    locks.enqueue(request(1, "user"))
-    locks.enqueue(request(2, "user"))
+    locks.enqueue(request(1, "user-contact"))
+    locks.enqueue(request(2, "user-contact"))
     locks.drop(id: 1)
-    #expect(locks.grant(here) == [request(2, "user")])
+    #expect(locks.grant(here) == [request(2, "user-contact")])
 }
 
 @Test func severalLocksAtOnceOrNone() {
     var locks = Locks()
     locks.enqueue(request(1, "sound"))
     #expect(locks.grant(here) == [request(1, "sound")])
-    locks.enqueue(request(2, "user", "sound"))
+    locks.enqueue(request(2, "user-contact", "sound"))
     #expect(locks.grant(here) == [])
-    #expect(locks.holders["user", default: []] == [])
+    #expect(locks.holders["user-contact", default: []] == [])
     locks.drop(id: 1)
-    #expect(locks.grant(here) == [request(2, "user", "sound")])
+    #expect(locks.grant(here) == [request(2, "user-contact", "sound")])
 }
 
 @Test func oneAheadBlocksItsLocks() {
     var locks = Locks()
     locks.enqueue(request(1, "sound"))
     _ = locks.grant(here)
-    locks.enqueue(request(2, "user", "sound"))
-    locks.enqueue(request(3, "user"))
+    locks.enqueue(request(2, "user-contact", "sound"))
+    locks.enqueue(request(3, "user-contact"))
     #expect(locks.grant(here) == [])
 }
 
-@Test func heavySlots() {
-    var locks = Locks(heavy: 2)
-    for id in 1...3 { locks.enqueue(request(id, "heavy")) }
-    #expect(locks.grant(here) == [request(1, "heavy"), request(2, "heavy")])
+@Test func amountsAddUpToTheCapacity() {
+    var locks = Locks()
+    locks.modes["network-heavy"] = .agents
+    locks.enqueue(Request(id: 1, locks: ["network-heavy"], who: "a", amounts: ["network-heavy": 30]))
+    locks.enqueue(Request(id: 2, locks: ["network-heavy"], who: "b", amounts: ["network-heavy": 20]))
+    locks.enqueue(Request(id: 3, locks: ["network-heavy"], who: "c", amounts: ["network-heavy": 20]))
+    locks.enqueue(Request(id: 4, locks: ["network-heavy"], who: "d", amounts: ["network-heavy": 5]))
+    #expect(locks.grant(here).map(\.id) == [1, 2])
+    #expect(locks.used("network-heavy") == 50)
+    #expect(locks.grant(here) == [])  // d behind c, though 10 are free
     locks.drop(id: 1)
-    #expect(locks.grant(here) == [request(3, "heavy")])
+    #expect(locks.grant(here).map(\.id) == [3, 4])
 }
 
-@Test func theHolderKeepsTheLockWhenItCloses() {
+@Test func fractionsShareALock() {
+    var locks = Locks(cores: 1)
+    for id in 1...3 { locks.enqueue(Request(id: id, locks: ["compute-heavy"], who: "a", amounts: ["compute-heavy": 0.5])) }
+    #expect(locks.grant(here).map(\.id) == [1, 2])
+}
+
+@Test func computeHeavyHasTheCores() {
+    var locks = Locks(cores: 2)
+    for id in 1...3 { locks.enqueue(request(id, "compute-heavy")) }
+    #expect(locks.grant(here) == [request(1, "compute-heavy"), request(2, "compute-heavy")])
+    locks.drop(id: 1)
+    #expect(locks.grant(here) == [request(3, "compute-heavy")])
+}
+
+@Test func moreThanTheLockHasNeverFits() {
+    let locks = Locks()
+    #expect(!locks.fits(Request(id: 1, locks: ["network-heavy"], who: "a", amounts: ["network-heavy": 61])))
+    #expect(!locks.fits(Request(id: 2, locks: ["phone"], who: "a", amounts: ["phone": 2])))
+    #expect(locks.fits(Request(id: 3, locks: ["network-heavy"], who: "a", amounts: ["network-heavy": 60])))
+    #expect(!locks.fits(Request(id: 4, locks: ["network-heavy"], who: "a", amounts: ["network-heavy": 60.5])))
+}
+
+@Test func parsed() {
+    #expect(Request.parse("network-heavy=30,user-contact")! == (["network-heavy", "user-contact"], ["network-heavy": 30, "user-contact": 1]))
+    #expect(Request.parse("compute-heavy=0.5")! == (["compute-heavy"], ["compute-heavy": 0.5]))
+    #expect(Request.parse("port:3000")! == (["port:3000"], ["port:3000": 1]))
+    #expect(Request.parse("network-heavy=0") == nil)
+    #expect(Request.parse("=3") == nil)
+}
+
+@Test func theHoldersRevokedWhenItCloses() {
     var locks = Locks()
     locks.enqueue(request(1, "screen"))
     _ = locks.grant(gone)
-    #expect(locks.grant(here) == [])
-    #expect(locks.holders["screen"] == [request(1, "screen")])
+    #expect(locks.revoke(gone) == [])
+    #expect(locks.revoke(here) == [request(1, "screen")])
+    #expect(locks.revoke(here) == [])  // told once
+    #expect(locks.holders["screen"] == [request(1, "screen")])  // held till it exits
+    locks.drop(id: 1)
+    #expect(locks.revoked.isEmpty)
+}
+
+@Test func networkHeavyTheUsersAtTheMac() {
+    var locks = Locks()
+    locks.apply(.atTheMac)
+    #expect(locks.mode("network-heavy") == .me)
+    #expect(locks.modes(of: "network-heavy") == Mode.allCases)
+    locks.apply(.away)
+    #expect(locks.mode("network-heavy") == .agents)
 }
 
 @Test func presets() {
