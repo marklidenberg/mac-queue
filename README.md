@@ -74,8 +74,8 @@ while subprocess.run(["mac-queue", "network-heavy=30", "--who", "fetch", "--", *
 ## Menu bar
 
 ```text
-💻 2
-   └─ the requests waiting
+💻 ~2
+   └─ the requests waiting, averaged
 ```
 
 ## Modes

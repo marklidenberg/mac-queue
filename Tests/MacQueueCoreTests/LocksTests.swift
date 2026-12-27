@@ -163,3 +163,24 @@ func request(_ id: Int, _ locks: String...) -> Request {
     locks.drop(id: 1)
     #expect(locks.shown == Locks.builtin)
 }
+
+// - The number shown each second, for a count each second
+
+func shown(_ counts: [Int]) -> [Int] {
+    var smoothed = Smoothed()
+    return counts.enumerated().map { second, count in
+        smoothed.update(count, at: Double(second))
+        return smoothed.shown
+    }
+}
+
+@Test func smoothedClimbsAndFadesOneByOne() {
+    let numbers = shown(Array(repeating: 6, count: 90) + Array(repeating: 0, count: 90))
+    #expect(numbers[89] == 6 && numbers.last == 0)
+    #expect(zip(numbers, numbers.dropFirst()).allSatisfy { abs($0 - $1) <= 1 })
+}
+
+@Test func smoothedHoldsStillUnderAJumpingCount() {
+    let numbers = shown((0..<300).map { $0 % 2 == 0 ? 0 : 5 })  // 2.5 on average
+    #expect(Set(numbers[100...]).count == 1)
+}

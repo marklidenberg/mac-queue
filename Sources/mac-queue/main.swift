@@ -226,6 +226,7 @@ final class Daemon: NSObject, NSMenuDelegate {
     var clients: [Int32: (request: Request?, source: DispatchSourceRead)] = [:]
     var clipboards: [Int: Clipboard] = [:]
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    var waiting = Smoothed()  // the menu bar's number
     var shown = ""  // the open menu's state, rebuilt once it moves
     let popover = NSPopover()  // an ⓘ's tip, at it
     var counters: [String: NSButton] = [:]  // a shared lock's `used/capacity`, by lock
@@ -332,14 +333,15 @@ final class Daemon: NSObject, NSMenuDelegate {
         for request in locks.revoke(conditions) { send(Int32(request.id), "R") }
         let away = locks.preset == .away
         item.button!.image = symbol(away ? "moon" : "laptopcomputer", away ? "Away" : "At the Mac")
+        waiting.update(locks.waiting.count, at: ProcessInfo.processInfo.systemUptime)
         item.button!.attributedTitle = barTitle()
         if let menu = item.menu, shown != "", shown != state(), !popover.isShown, editingLock == nil { build(menu) }
     }
 
-    // - The menu bar's text: the requests waiting
+    // - The menu bar's text: the requests waiting, about
 
     func barTitle() -> NSAttributedString {
-        NSAttributedString(string: locks.waiting.isEmpty ? "" : " \(locks.waiting.count)", attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular), .baselineOffset: 1])
+        NSAttributedString(string: waiting.shown == 0 ? "" : " ~\(waiting.shown)", attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular), .baselineOffset: 1])
     }
 
     func held(_ lock: String, _ requests: [Request]) -> String {
