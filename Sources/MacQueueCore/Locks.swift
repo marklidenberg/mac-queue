@@ -1,5 +1,7 @@
 // - The locks and their queue: who holds, who waits, whose each lock is
 
+import Foundation
+
 public enum Mode: String, CaseIterable, Sendable {
     case auto  // screen, clipboard, network-heavy: the agents' after `away` idle; sound, mic: the agents' but during a call
     case agents
@@ -195,5 +197,22 @@ public struct Locks: Sendable {
 
     public func oversized() -> [Request] {
         waiting.filter { !fits($0) }
+    }
+}
+
+// - A count smoothed: its average over the last `window` seconds or so, whole — moved only once clearly off, so it never flickers between two
+
+public struct Smoothed: Sendable {
+    static let window: Double = 15
+    public private(set) var shown = 0
+    var average = 0.0
+    var last: (count: Int, at: Double)?
+
+    public init() {}
+
+    public mutating func update(_ count: Int, at now: Double) {
+        if let last { average += (Double(last.count) - average) * (1 - exp((last.at - now) / Smoothed.window)) }
+        last = (count, now)
+        if abs(average - Double(shown)) > 0.7 { shown = Int(average.rounded()) }
     }
 }
